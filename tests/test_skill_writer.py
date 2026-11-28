@@ -560,6 +560,55 @@ class SkillWriterTests(unittest.TestCase):
             self.assertEqual(meta["version"], "v1")
             self.assertEqual(list((skill_dir / "versions").iterdir()), [])
 
+    def test_invalid_material_score_is_rejected_instead_of_reset(self):
+        with tempfile.TemporaryDirectory() as temp_dir:
+            skill_dir = self.create_sample(Path(temp_dir))
+            meta_path = skill_dir / "meta.json"
+            meta = json.loads(meta_path.read_text(encoding="utf-8"))
+            meta["material_sufficiency_score"] = 88
+            meta_path.write_text(json.dumps(meta, ensure_ascii=False, indent=2), encoding="utf-8")
+            before = meta_path.read_bytes()
+
+            for value in ("85ab", "120", "-1", "88%", "8.5"):
+                with self.subTest(value=value):
+                    with self.assertRaisesRegex(ValueError, "0-100"):
+                        update_skill(skill_dir, material_sufficiency_score=value)
+
+            self.assertEqual(before, meta_path.read_bytes())
+            self.assertEqual(list((skill_dir / "versions").iterdir()), [])
+
+    def test_material_score_accepts_the_documented_range(self):
+        with tempfile.TemporaryDirectory() as temp_dir:
+            skill_dir = self.create_sample(Path(temp_dir))
+
+            for value, expected in (("0", 0), ("100", 100), (" 72 ", 72), (65, 65)):
+                with self.subTest(value=value):
+                    update_skill(skill_dir, material_sufficiency_score=value)
+                    meta = json.loads((skill_dir / "meta.json").read_text(encoding="utf-8"))
+                    self.assertEqual(meta["material_sufficiency_score"], expected)
+
+    def test_cli_rejects_invalid_material_score_on_create_and_update(self):
+        with tempfile.TemporaryDirectory() as temp_dir:
+            base_dir = Path(temp_dir) / "advisors"
+            skill_dir = self.create_sample(base_dir)
+
+            for action_args in (["--action", "update", "--slug", "advisor-a"],
+                                ["--action", "create", "--name", "新导师"]):
+                with self.subTest(action=action_args[1]):
+                    result = subprocess.run([sys.executable, str(REPO_ROOT / "tools/skill_writer.py"),
+                        *action_args, "--base-dir", str(base_dir), "--material-score", "88%"],
+                        capture_output=True, text=True, encoding="utf-8")
+                    self.assertEqual(result.returncode, 1)
+                    self.assertTrue(result.stderr.startswith("错误："), result.stderr)
+                    self.assertIn("0-100", result.stderr)
+                    self.assertNotIn("Traceback", result.stderr)
+                    self.assertNotIn("OK:", result.stdout)
+
+            meta = json.loads((skill_dir / "meta.json").read_text(encoding="utf-8"))
+            self.assertEqual(meta["version"], "v1")
+            self.assertEqual(meta["material_sufficiency_score"], 60)
+            self.assertEqual(sorted(path.name for path in base_dir.iterdir()), ["advisor-a"])
+
 
 if __name__ == "__main__":
     unittest.main()

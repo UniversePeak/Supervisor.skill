@@ -214,6 +214,26 @@ def normalize_material_score(score: Optional[str]) -> str:
     return str(value)
 
 
+def parse_material_score(value: Optional[object]) -> Optional[str]:
+    """Validate a caller-supplied score instead of resetting it to the default.
+
+    A typo such as ``88%`` used to be swallowed into 60 and still reported a new
+    version, silently replacing the stored value.
+    """
+    if value is None:
+        return None
+    text = str(value).strip()
+    if not text:
+        return None
+    try:
+        score = int(text)
+    except (TypeError, ValueError) as exc:
+        raise ValueError(f"素材充分度必须为 0-100 的整数，收到：{value}") from exc
+    if not 0 <= score <= 100:
+        raise ValueError(f"素材充分度必须为 0-100 的整数，收到：{value}")
+    return str(score)
+
+
 def create_skill(
     base_dir: Path,
     slug: str,
@@ -248,7 +268,7 @@ def create_skill(
     atomic_write_text(skill_dir / "persona.md", persona_content)
     mode = normalize_mode(working_mode)
     mode_label = MODE_LABELS[mode]
-    score = normalize_material_score(material_sufficiency_score)
+    score = parse_material_score(material_sufficiency_score) or "60"
     if not playbook_content:
         playbook_content = (DEFAULT_PLAYBOOK.format(mode_label=mode_label) if use_template_methodology else
                             PLACEHOLDER_PLAYBOOK)
@@ -347,6 +367,9 @@ def update_skill(
         raise ValueError(
             f"不支持的纠偏目标：{correction_target}（可选：{', '.join(sorted(CORRECTION_TARGETS))}）"
         )
+    # Validate before the backup step: clamping a typo to the default would still
+    # overwrite the stored score and report a new version.
+    validated_score = parse_material_score(material_sufficiency_score)
     current_version = meta.get("version", "v1")
     previous_strategy = normalize_distill_strategy(meta.get("distill_strategy"))
     previous_mode = normalize_mode(meta.get("working_mode"))
@@ -394,8 +417,8 @@ def update_skill(
         meta["use_template_methodology"] = bool(use_template_methodology)
     elif strategy_changed or not had_template_setting:
         meta["use_template_methodology"] = normalize_distill_strategy(meta.get("distill_strategy")) != "strict_distill"
-    if material_sufficiency_score is not None:
-        meta["material_sufficiency_score"] = int(normalize_material_score(material_sufficiency_score))
+    if validated_score is not None:
+        meta["material_sufficiency_score"] = int(validated_score)
 
     method_core_path = skill_dir / "method_core.md"
     templates_enabled = bool(meta.get("use_template_methodology", True))
@@ -625,7 +648,13 @@ def main() -> None:
             use_template_methodology = args.use_template_methodology == "true"
         else:
             use_template_methodology = meta.get("use_template_methodology")
-        material_score = normalize_material_score(args.material_score or meta.get("material_sufficiency_score", 60))
+        try:
+            material_score = parse_material_score(args.material_score) or normalize_material_score(
+                meta.get("material_sufficiency_score", 60)
+            )
+        except ValueError as exc:
+            print(f"错误：{exc}", file=sys.stderr)
+            sys.exit(1)
 
         skill_dir = create_skill(
             base_dir,
