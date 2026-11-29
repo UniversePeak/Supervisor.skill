@@ -560,6 +560,72 @@ class SkillWriterTests(unittest.TestCase):
             self.assertEqual(meta["version"], "v1")
             self.assertEqual(list((skill_dir / "versions").iterdir()), [])
 
+    def test_whitespace_only_patch_is_rejected_without_a_new_version(self):
+        with tempfile.TemporaryDirectory() as temp_dir:
+            skill_dir = self.create_sample(Path(temp_dir))
+            before = {
+                path.name: path.read_bytes()
+                for path in skill_dir.iterdir()
+                if path.is_file()
+            }
+
+            for field in ("method_core_patch", "academic_patch", "persona_patch", "playbook_patch"):
+                with self.subTest(field=field):
+                    with self.assertRaisesRegex(ValueError, "内容为空"):
+                        update_skill(skill_dir, **{field: "  \n\t\n"})
+
+            after = {
+                path.name: path.read_bytes()
+                for path in skill_dir.iterdir()
+                if path.is_file()
+            }
+            self.assertEqual(before, after)
+            self.assertEqual(list((skill_dir / "versions").iterdir()), [])
+
+    def test_whitespace_only_correction_line_is_rejected(self):
+        with tempfile.TemporaryDirectory() as temp_dir:
+            skill_dir = self.create_sample(Path(temp_dir))
+
+            with self.assertRaisesRegex(ValueError, "必须同时提供"):
+                update_skill(skill_dir, correction_target="academic", correction_line=" \n ")
+
+            meta = json.loads((skill_dir / "meta.json").read_text(encoding="utf-8"))
+            self.assertEqual(meta["version"], "v1")
+            self.assertEqual(meta["corrections_count"], 0)
+            self.assertNotIn("Correction 记录",
+                             (skill_dir / "academic.md").read_text(encoding="utf-8"))
+            self.assertEqual(list((skill_dir / "versions").iterdir()), [])
+
+    def test_cli_treats_blank_update_values_as_nothing_to_apply(self):
+        with tempfile.TemporaryDirectory() as temp_dir:
+            base_dir = Path(temp_dir) / "advisors"
+            skill_dir = self.create_sample(base_dir)
+            blank = Path(temp_dir) / "blank.md"
+            blank.write_text("   \n\n", encoding="utf-8")
+            cases = (
+                (["--material-score", ""], "没有可应用的更新内容"),
+                (["--correction-line", "   "], "没有可应用的更新内容"),
+                (["--academic-patch", str(blank)], "内容为空"),
+            )
+
+            for extra, expected in cases:
+                with self.subTest(extra=extra):
+                    result = subprocess.run([sys.executable, str(REPO_ROOT / "tools/skill_writer.py"),
+                        "--action", "update", "--base-dir", str(base_dir),
+                        "--slug", "advisor-a", *extra],
+                        capture_output=True, text=True, encoding="utf-8")
+                    self.assertEqual(result.returncode, 1)
+                    self.assertTrue(result.stderr.startswith("错误："), result.stderr)
+                    self.assertIn(expected, result.stderr)
+                    self.assertNotIn("Traceback", result.stderr)
+                    self.assertNotIn("OK:", result.stdout)
+
+            self.assertEqual((skill_dir / "academic.md").read_text(encoding="utf-8"),
+                             "# Academic\n\nacademic sentinel")
+            meta = json.loads((skill_dir / "meta.json").read_text(encoding="utf-8"))
+            self.assertEqual(meta["version"], "v1")
+            self.assertEqual(list((skill_dir / "versions").iterdir()), [])
+
     def test_invalid_material_score_is_rejected_instead_of_reset(self):
         with tempfile.TemporaryDirectory() as temp_dir:
             skill_dir = self.create_sample(Path(temp_dir))
