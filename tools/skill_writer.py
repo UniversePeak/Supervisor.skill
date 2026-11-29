@@ -234,6 +234,20 @@ def parse_material_score(value: Optional[object]) -> Optional[str]:
     return str(score)
 
 
+def require_patch_content(label: str, value: Optional[str]) -> Optional[str]:
+    """Reject a patch that carries no text.
+
+    An empty patch file used to append blank lines and still report a new
+    version, so a caller who passed the wrong file saw a successful update
+    with no real content.
+    """
+    if value is None:
+        return None
+    if not value.strip():
+        raise ValueError(f"{label} 内容为空，未创建新版本")
+    return value
+
+
 def create_skill(
     base_dir: Path,
     slug: str,
@@ -359,7 +373,10 @@ def update_skill(
     meta = json.loads(meta_path.read_text(encoding="utf-8"))
     # A half-specified correction would otherwise bump the version and report success
     # while writing nothing, and an unrecognized target would land in persona.md.
-    if bool(correction_target) != bool(correction_line):
+    # A whitespace-only line counts as missing for the same reason.
+    has_correction_target = bool(correction_target)
+    has_correction_line = bool(correction_line and correction_line.strip())
+    if has_correction_target != has_correction_line:
         raise ValueError(
             "correction_target 与 correction_line 必须同时提供，否则纠偏记录会被静默丢弃"
         )
@@ -367,6 +384,11 @@ def update_skill(
         raise ValueError(
             f"不支持的纠偏目标：{correction_target}（可选：{', '.join(sorted(CORRECTION_TARGETS))}）"
         )
+    # An empty patch would append blank lines and still report a new version.
+    method_core_patch = require_patch_content("method_core_patch", method_core_patch)
+    academic_patch = require_patch_content("academic_patch", academic_patch)
+    persona_patch = require_patch_content("persona_patch", persona_patch)
+    playbook_patch = require_patch_content("playbook_patch", playbook_patch)
     # Validate before the backup step: clamping a typo to the default would still
     # overwrite the stored score and report a new version.
     validated_score = parse_material_score(material_sufficiency_score)
@@ -710,6 +732,10 @@ def main() -> None:
         academic_patch = read_optional_file(args.academic_patch)
         persona_patch = read_optional_file(args.persona_patch)
         playbook_patch = read_optional_file(args.playbook_patch)
+        # A blank flag value carries no update. Treat it as absent so the guard
+        # below reports "nothing to apply" instead of creating an empty version.
+        material_score_arg = (args.material_score or "").strip()
+        correction_line_arg = (args.correction_line or "").strip()
         update_kwargs = {
             "method_core_patch": method_core_patch,
             "academic_patch": academic_patch,
@@ -720,9 +746,9 @@ def main() -> None:
             "use_template_methodology": (
                 None if args.use_template_methodology is None else args.use_template_methodology == "true"
             ),
-            "material_sufficiency_score": args.material_score,
+            "material_sufficiency_score": material_score_arg or None,
             "correction_target": args.correction_target,
-            "correction_line": args.correction_line,
+            "correction_line": correction_line_arg or None,
         }
         if all(value is None for value in update_kwargs.values()):
             print("错误：没有可应用的更新内容，未创建新版本", file=sys.stderr)
